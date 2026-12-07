@@ -173,9 +173,10 @@ or `progress` fails, the failed profile identifies which field group needs
 deeper reverse engineering.
 
 Current status: the schema-based safe export loads in Dolphin for the provided
-sample save. The current balanced and progress profiles skip the unsafe
-`player.return_place` direct copy; both have a load-tested shape, but progress
-still needs semantic validation across more saves.
+sample save. The current balanced and progress profiles skip every location
+struct. Only a paired `progress` export of that shape has been load-tested
+(2026-08-14, see `docs/dolphin-test-log.md`); `balanced` has not been re-tested
+since the change, and progress still needs semantic validation across more saves.
 
 ## Current Mapping Aids
 
