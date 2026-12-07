@@ -11,6 +11,10 @@ const TPHD_EVENT_FLAGS = 0x1F0;
 const TPHD_STAGE_MEMORY = 0x2F0;
 const TPHD_VISITED_ROOMS = 0x6F0;
 
+// Mirrors GC_WALLET_CAPACITY and HD_ONLY_ITEM_IDS in save_schema.py.
+const GC_WALLET_CAPACITY = [300, 600, 1000];
+const HD_ONLY_ITEM_IDS = new Set([0xE8]);
+
 const RULES = [
   ["player.status_a.max_life", 0x000, 2, 0x002, "copy", "observed"],
   ["player.status_a.life", 0x002, 2, 0x004, "copy", "observed"],
@@ -207,6 +211,24 @@ function normalizeWolf(body, hd, eventsFromHd) {
   if (scent === 0xB4) setEvent(body, 0x2240);
 }
 
+// Mirrors normalize_gc_limits in tphd_to_gci.py.
+function normalizeGcLimits(body) {
+  const wallet = Math.min(body[0x019], GC_WALLET_CAPACITY.length - 1);
+  body[0x019] = wallet;
+  const rupees = Math.min((body[0x004] << 8) | body[0x005], GC_WALLET_CAPACITY[wallet]);
+  body.set([rupees >> 8, rupees & 0xFF], 0x004);
+  const removed = [];
+  for (let slot = 0; slot < 24; slot++) if (HD_ONLY_ITEM_IDS.has(body[0x09C + slot])) removed.push(slot);
+  if (!removed.length) return;
+  for (const slot of removed) body[0x09C + slot] = 0xFF;
+  const lineup = [...body.subarray(0x0B4, 0x0CC)].filter((slot) => slot !== 0xFF && !removed.includes(slot));
+  body.fill(0xFF, 0x0B4, 0x0CC);
+  body.set(lineup, 0x0B4);
+  for (const offset of [0x00B, 0x00C, 0x00E, 0x00F, 0x010, 0x011, 0x012]) {
+    if (removed.includes(body[offset])) body[offset] = 0xFF;
+  }
+}
+
 export function tphdToGci(hd, template, { profile = "safe", slot = 0, reference = null, referenceSlot = 0 } = {}) {
   assertProfile(profile);
   validateHd(hd);
@@ -222,6 +244,7 @@ export function tphdToGci(hd, template, { profile = "safe", slot = 0, reference 
     for (const [start, end] of REFERENCE_RANGES) body.set(referenceBody.subarray(start, end), start);
   }
   if (profile !== "safe") normalizeWolf(body, hd, profile === "progress" && !reference);
+  normalizeGcLimits(body);
   const offset = GC_OFFSETS[slot];
   output.set(body, offset);
   const [sum, negative] = checksumPair(body);

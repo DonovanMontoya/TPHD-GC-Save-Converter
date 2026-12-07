@@ -228,6 +228,25 @@ class ProfileTests(unittest.TestCase):
         for flag in (0x4308, 0x0501, 0x0C10, 0x2240):
             self.assertTrue(event_on(body, flag), f"{flag:#06x}")
 
+    def test_wallet_beyond_gc_limits_is_clamped(self) -> None:
+        for wallet, rupees, expected in ((3, 3283, (2, 1000)), (0, 500, (0, 300)), (1, 450, (1, 450))):
+            hd = bytearray(self.hd)
+            hd[0x01B] = wallet
+            hd[0x006:0x008] = rupees.to_bytes(2, "big")
+            body = build_mapped_body(bytes(hd), self.template_log, 0, 0, "safe")[0]
+            self.assertEqual((body[0x019], int.from_bytes(body[0x004:0x006], "big")), expected)
+
+    def test_hd_only_item_is_removed_with_its_wheel_and_select_references(self) -> None:
+        hd = bytearray(self.hd)
+        hd[0x09C:0x0B4] = bytes([0x40, 0x48, 0x41, 0x45, 0x43, 0x3E, 0x42, 0xE8] + [0xFF] * 16)
+        hd[0x0B4:0x0CC] = bytes([7, 0, 1, 2, 3, 4, 5, 6] + [0xFF] * 16)
+        hd[0x00D:0x011] = bytes([7, 1, 0xB4, 0xFF])
+        body = build_mapped_body(bytes(hd), self.template_log, 0, 0, "balanced")[0]
+        self.assertEqual(body[0x09C + 7], 0xFF)
+        self.assertEqual(body[0x0B4:0x0CC], bytes([0, 1, 2, 3, 4, 5, 6] + [0xFF] * 17))
+        self.assertEqual(body[0x00B], 0xFF, "select item pointing at the removed slot is cleared")
+        self.assertEqual(body[0x00C], 1)
+
     def test_reference_replaces_only_documented_scene_ranges(self) -> None:
         body = bytearray([0x10] * GC_QUEST_LOG_BODY_SIZE)
         reference = bytes([0x20] * GC_QUEST_LOG_BODY_SIZE)

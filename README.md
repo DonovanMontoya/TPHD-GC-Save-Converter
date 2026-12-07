@@ -142,6 +142,11 @@ through live gameplay; exact inputs, hashes, and observations are recorded in
 
 ## Profiles
 
+Every profile clamps the wallet to what GameCube supports: TPHD has a fourth
+wallet size and larger capacities, so wallet size 3 becomes 2 and rupees are
+capped at 300/600/1000. From `balanced` up, the TPHD-only item TPHD keeps in
+inventory slot 7 (`0xE8`) is removed along with its item-wheel entry.
+
 - `safe`: most likely to load. Copies player/horse names, health, rupees, play
   time, death count, and clear count. Most progression remains from the GC
   template.

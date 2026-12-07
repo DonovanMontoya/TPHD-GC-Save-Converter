@@ -30,6 +30,16 @@ TPHD_EVENT_FLAGS_OFFSET = 0x1F0
 TPHD_STAGE_MEMORY_OFFSET = 0x2F0
 TPHD_VISITED_ROOM_OFFSET = 0x6F0
 
+# GameCube rupee capacity by wallet size 0-2. TPHD has a fourth wallet size and
+# larger capacities: the Cemu collection holds wallet size 3, 500 rupees in
+# wallet 0 and 2000 in wallet 2, so converted values are clamped.
+GC_WALLET_CAPACITY = (300, 600, 1000)
+
+# Inventory item IDs TPHD uses that GameCube has no item for. Every collection
+# save from the Temple of Time onward holds 0xE8 in inventory slot 7, a slot
+# the GameCube item wheel never fills.
+HD_ONLY_ITEM_IDS = frozenset({0xE8})
+
 
 @dataclass(frozen=True)
 class FieldDef:

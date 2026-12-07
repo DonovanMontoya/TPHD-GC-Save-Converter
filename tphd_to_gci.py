@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from save_schema import CONVERSION_RULES, LOCATION_RULE_NAMES, ConversionRule
+from save_schema import CONVERSION_RULES, GC_WALLET_CAPACITY, HD_ONLY_ITEM_IDS, LOCATION_RULE_NAMES, ConversionRule
 
 
 HD_QUEST_LOG_SIZE = 0xE00
@@ -161,6 +161,47 @@ def normalize_wolf_abilities(
             "player.wolf_ability_normalization",
             "derived",
             f"mapped {SMELL_ITEMS[scent_item]} from HD 0x018; set GC scent equip, item-first bit, sense flag 0x4308, Midna charge flag 0x0501, and Midna riding flag 0x0c10",
+        )
+    )
+
+
+def normalize_gc_limits(body: bytearray, report: SlotReport) -> None:
+    """Bring TPHD values the GameCube game cannot represent back into range."""
+
+    wallet = body[0x019]
+    rupees = int.from_bytes(body[0x004:0x006], "big")
+    gc_wallet = min(wallet, len(GC_WALLET_CAPACITY) - 1)
+    gc_rupees = min(rupees, GC_WALLET_CAPACITY[gc_wallet])
+    if (gc_wallet, gc_rupees) != (wallet, rupees):
+        body[0x019] = gc_wallet
+        body[0x004:0x006] = gc_rupees.to_bytes(2, "big")
+        report.fields.append(
+            FieldResult(
+                "player.status_a.wallet",
+                "derived",
+                f"TPHD wallet size {wallet} with {rupees} rupees -> GC wallet size {gc_wallet} "
+                f"(max {GC_WALLET_CAPACITY[gc_wallet]}) with {gc_rupees} rupees",
+            )
+        )
+
+    removed = [slot for slot in range(24) if body[0x09C + slot] in HD_ONLY_ITEM_IDS]
+    if not removed:
+        return
+    for slot in removed:
+        body[0x09C + slot] = 0xFF
+    # 0x0B4 lists inventory slots in wheel order; select/mix items (except the
+    # scent in select slot 2, 0x00D) also refer to inventory slots.
+    lineup = [slot for slot in body[0x0B4:0x0CC] if slot != 0xFF and slot not in removed]
+    body[0x0B4:0x0CC] = bytes(lineup + [0xFF] * (24 - len(lineup)))
+    for offset in (0x00B, 0x00C, 0x00E, 0x00F, 0x010, 0x011, 0x012):
+        if body[offset] in removed:
+            body[offset] = 0xFF
+    report.fields.append(
+        FieldResult(
+            "player.items.hd_only",
+            "dropped",
+            "removed TPHD-only inventory item(s) with no GameCube data from slot(s) "
+            + ", ".join(str(slot) for slot in removed),
         )
     )
 
@@ -345,6 +386,7 @@ def build_mapped_body(
     if not gc_state_reference_coherent_scene:
         events_from_hd = profile == "progress" and gc_state_reference_body is None
         normalize_wolf_abilities(body, hd_slot, report, profile, events_from_hd)
+    normalize_gc_limits(body, report)
 
     # Location provenance has three distinct cases. An explicit reference grafts
     # only return_place, so the bundle is genuinely mixed and must not be

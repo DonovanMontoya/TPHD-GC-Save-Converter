@@ -162,3 +162,18 @@ test("progress keeps the copied TPHD event block; balanced still derives wolf fl
   }
   assert.equal(progress[0x016],0xB4);
 });
+
+test("wallet is clamped to GC limits and the HD-only item leaves the wheel",()=>{
+  const hd=hdFixture(0x71);
+  hd[0x01B]=3; hd.set([0x0C,0xD3],0x006); // wallet size 3, 3283 rupees
+  hd.set([0x40,0x48,0x41,0x45,0x43,0x3E,0x42,0xE8,...new Array(16).fill(0xFF)],0x09C);
+  hd.set([7,0,1,2,3,4,5,6,...new Array(16).fill(0xFF)],0x0B4);
+  hd[0x00D]=7;
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const body=gcBody(tphdToGci(hd,gciFixture(),{slot:0,profile:"balanced"}),0);
+  assert.equal(body[0x019],2);
+  assert.equal((body[0x004]<<8)|body[0x005],1000);
+  assert.equal(body[0x09C+7],0xFF);
+  assert.deepEqual([...body.subarray(0x0B4,0x0BC)],[0,1,2,3,4,5,6,0xFF]);
+  assert.equal(body[0x00B],0xFF);
+});
