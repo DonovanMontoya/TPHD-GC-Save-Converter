@@ -15,6 +15,17 @@ const TPHD_VISITED_ROOMS = 0x6F0;
 const GC_WALLET_CAPACITY = [300, 600, 1000];
 const HD_ONLY_ITEM_IDS = new Set([0xE8]);
 
+// Mirrors WIIU_TIMER_HZ, GC_TIMER_HZ and OSTIME_FIELDS in save_schema.py: the
+// save date and play time are 8-byte tick counts on each console's own timer.
+const WIIU_TIMER_HZ = 62_156_250n;
+const GC_TIMER_HZ = 40_500_000n;
+const OSTIME_FIELDS = { "player.status_b": [0x00], "player.info.total_time": [0x00] };
+
+function rescaleOsTime(data, offset, fromHz, toHz) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  view.setBigUint64(offset, (view.getBigUint64(offset, false) * toHz) / fromHz, false);
+}
+
 const RULES = [
   ["player.status_a.max_life", 0x000, 2, 0x002, "copy", "observed"],
   ["player.status_a.life", 0x002, 2, 0x004, "copy", "observed"],
@@ -188,11 +199,13 @@ function copyCString(destination, dstOffset, source, srcOffset, size) {
 }
 
 function applyRule(destination, source, rule, reverse = false) {
-  const [, gcOffset, size, hdOffset, strategy] = rule;
+  const [name, gcOffset, size, hdOffset, strategy] = rule;
   const dst = reverse ? hdOffset : gcOffset;
   const src = reverse ? gcOffset : hdOffset;
-  if (strategy === "cstring") copyCString(destination, dst, source, src, size);
-  else destination.set(source.subarray(src, src + size), dst);
+  if (strategy === "cstring") return copyCString(destination, dst, source, src, size);
+  destination.set(source.subarray(src, src + size), dst);
+  const [fromHz, toHz] = reverse ? [GC_TIMER_HZ, WIIU_TIMER_HZ] : [WIIU_TIMER_HZ, GC_TIMER_HZ];
+  for (const relative of OSTIME_FIELDS[name] ?? []) rescaleOsTime(destination, dst + relative, fromHz, toHz);
 }
 
 function setEvent(body, flag) { body[0x7F0 + (flag >> 8)] |= flag & 0xFF; }

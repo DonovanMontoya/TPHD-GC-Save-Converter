@@ -40,6 +40,28 @@ GC_WALLET_CAPACITY = (300, 600, 1000)
 # the GameCube item wheel never fills.
 HD_ONLY_ITEM_IDS = frozenset({0xE8})
 
+# OSTime values are big-endian tick counts since 2000-01-01. TPHD counts them
+# on the Wii U timer; GameCube reads the same fields at its own timer rate.
+# Copied raw, the 30 collection saves show save dates in 2031-2032 and about
+# 1.53x their play time; on the Wii U clock they date from October 2020 to
+# January 2021, in dungeon order.
+WIIU_TIMER_HZ = 62_156_250
+GC_TIMER_HZ = 40_500_000
+
+# Conversion-rule name -> offsets, relative to the rule start, of the 8-byte
+# OSTime values inside it: the save date (status_b) and the play time.
+OSTIME_FIELDS: dict[str, tuple[int, ...]] = {
+    "player.status_b": (0x00,),
+    "player.info.total_time": (0x00,),
+}
+
+
+def rescale_ostime(buffer: bytearray, offset: int, from_hz: int, to_hz: int) -> None:
+    """Convert one big-endian 8-byte OSTime value between timer rates in place."""
+
+    ticks = int.from_bytes(buffer[offset : offset + 8], "big")
+    buffer[offset : offset + 8] = (ticks * to_hz // from_hz).to_bytes(8, "big")
+
 
 @dataclass(frozen=True)
 class FieldDef:

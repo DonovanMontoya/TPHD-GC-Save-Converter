@@ -247,6 +247,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(body[0x00B], 0xFF, "select item pointing at the removed slot is cleared")
         self.assertEqual(body[0x00C], 1)
 
+    def test_play_time_and_save_date_move_to_the_gamecube_clock(self) -> None:
+        hd = bytearray(self.hd)
+        hours_40 = 40 * 3600 * 62_156_250
+        hd[0x1A8:0x1B0] = hours_40.to_bytes(8, "big")
+        hd[0x028:0x030] = (62_156_250 * 1000).to_bytes(8, "big")
+        body = build_mapped_body(bytes(hd), self.template_log, 0, 0, "balanced")[0]
+        self.assertEqual(int.from_bytes(body[0x1A8:0x1B0], "big"), 40 * 3600 * 40_500_000)
+        self.assertEqual(int.from_bytes(body[0x028:0x030], "big"), 40_500_000 * 1000)
+        # status_b's other bytes are copied unchanged.
+        self.assertEqual(body[0x030:0x040], hd[0x030:0x040])
+
     def test_reference_replaces_only_documented_scene_ranges(self) -> None:
         body = bytearray([0x10] * GC_QUEST_LOG_BODY_SIZE)
         reference = bytes([0x20] * GC_QUEST_LOG_BODY_SIZE)
@@ -373,6 +384,12 @@ class ReverseConversionTests(unittest.TestCase):
         self.assertEqual(converted[0x1F0:0x2F0], body[0x7F0:0x8F0], "event flags land at TPHD 0x1F0")
         self.assertEqual(converted[0x2F0:0x6F0], body[0x1F0:0x5F0], "stage memory lands at TPHD 0x2F0")
         self.assertEqual(converted[0x6F0:0x8F0], body[0x5F0:0x7F0], "visited rooms land at TPHD 0x6F0")
+
+    def test_reverse_play_time_moves_back_to_the_wii_u_clock(self) -> None:
+        body = bytearray(quest_log_body_from_gci(make_gci(), 0))
+        body[0x1A8:0x1B0] = (40 * 3600 * 40_500_000).to_bytes(8, "big")
+        converted, _report = build_tphd_slot(bytes(body), make_hd_slot(), 0, "safe")
+        self.assertEqual(int.from_bytes(converted[0x1A8:0x1B0], "big"), 40 * 3600 * 62_156_250)
 
     def test_reverse_end_to_end_rejects_bad_gci_and_writes_valid_slot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -177,3 +177,14 @@ test("wallet is clamped to GC limits and the HD-only item leaves the wheel",()=>
   assert.deepEqual([...body.subarray(0x0B4,0x0BC)],[0,1,2,3,4,5,6,0xFF]);
   assert.equal(body[0x00B],0xFF);
 });
+
+test("play time converts between the Wii U and GameCube clocks in both directions",()=>{
+  const hd=hdFixture(0x71);
+  new DataView(hd.buffer).setBigUint64(0x1A8,40n*3600n*62_156_250n,false);
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const gci=tphdToGci(hd,gciFixture(),{slot:0,profile:"safe"});
+  const body=gcBody(gci,0);
+  assert.equal(new DataView(body.buffer,body.byteOffset).getBigUint64(0x1A8,false),40n*3600n*40_500_000n);
+  const back=gciToTphd(gci,hdFixture(0x63),{slot:0,profile:"safe"});
+  assert.equal(new DataView(back.buffer).getBigUint64(0x1A8,false),40n*3600n*62_156_250n);
+});

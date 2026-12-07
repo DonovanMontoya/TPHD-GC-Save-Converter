@@ -11,7 +11,15 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from save_schema import GC_TO_TPHD_RULES, LOCATION_RULE_NAMES, ReverseConversionRule
+from save_schema import (
+    GC_TIMER_HZ,
+    GC_TO_TPHD_RULES,
+    LOCATION_RULE_NAMES,
+    OSTIME_FIELDS,
+    WIIU_TIMER_HZ,
+    ReverseConversionRule,
+    rescale_ostime,
+)
 from tphd_to_gci import (
     HD_QUEST_LOG_SIZE,
     PROFILES,
@@ -67,6 +75,8 @@ def build_tphd_slot(
             output[rule.hd_offset : rule.hd_offset + rule.size] = gc_body[
                 rule.gc_offset : rule.gc_offset + rule.size
             ]
+            for relative in OSTIME_FIELDS.get(rule.name, ()):
+                rescale_ostime(output, rule.hd_offset + relative, GC_TIMER_HZ, WIIU_TIMER_HZ)
         elif rule.strategy == "cstring":
             copy_c_string(output, rule.hd_offset, gc_body, rule.gc_offset, rule.size)
         else:

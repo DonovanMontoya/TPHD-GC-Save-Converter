@@ -16,7 +16,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from save_schema import CONVERSION_RULES, GC_WALLET_CAPACITY, HD_ONLY_ITEM_IDS, LOCATION_RULE_NAMES, ConversionRule
+from save_schema import (
+    CONVERSION_RULES,
+    GC_TIMER_HZ,
+    GC_WALLET_CAPACITY,
+    HD_ONLY_ITEM_IDS,
+    LOCATION_RULE_NAMES,
+    OSTIME_FIELDS,
+    WIIU_TIMER_HZ,
+    ConversionRule,
+    rescale_ostime,
+)
 
 
 HD_QUEST_LOG_SIZE = 0xE00
@@ -306,11 +316,15 @@ def apply_conversion_rule(body: bytearray, hd_slot: bytes, report: SlotReport, r
         body[rule.gc_offset : rule.gc_offset + rule.size] = hd_slot[
             rule.source_offset : rule.source_offset + rule.size
         ]
+        clock_offsets = OSTIME_FIELDS.get(rule.name, ())
+        for relative in clock_offsets:
+            rescale_ostime(body, rule.gc_offset + relative, WIIU_TIMER_HZ, GC_TIMER_HZ)
+        clock_note = "; OSTime converted from the Wii U clock to the GameCube clock" if clock_offsets else ""
         report.fields.append(
             FieldResult(
                 rule.name,
                 rule.confidence,
-                f"copied 0x{rule.size:x} bytes from HD 0x{rule.source_offset:x} to GC 0x{rule.gc_offset:x}",
+                f"copied 0x{rule.size:x} bytes from HD 0x{rule.source_offset:x} to GC 0x{rule.gc_offset:x}{clock_note}",
             )
         )
     elif rule.strategy == "cstring":
