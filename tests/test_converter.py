@@ -214,6 +214,20 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(event_on(body, 0x0C10))
         self.assertTrue(event_on(body, 0x2240))
 
+    def test_progress_keeps_the_copied_tphd_event_block_unforced(self) -> None:
+        # A zero-filled HD slot carries the children scent (0xB4) but no event flags.
+        hd = make_hd_slot(0)
+        body = build_mapped_body(hd, self.template_log, 0, 0, "progress")[0]
+        self.assertEqual(body[0x016], 0xB4)
+        self.assertEqual(body[0x7F0:0x8F0], hd[0x1F0:0x2F0])
+        for flag in (0x4308, 0x0501, 0x0C10, 0x2240):
+            self.assertFalse(event_on(body, flag), f"{flag:#06x} must not be forced")
+
+    def test_balanced_still_derives_wolf_flags_into_the_template_events(self) -> None:
+        body = self.build("balanced")
+        for flag in (0x4308, 0x0501, 0x0C10, 0x2240):
+            self.assertTrue(event_on(body, flag), f"{flag:#06x}")
+
     def test_reference_replaces_only_documented_scene_ranges(self) -> None:
         body = bytearray([0x10] * GC_QUEST_LOG_BODY_SIZE)
         reference = bytes([0x20] * GC_QUEST_LOG_BODY_SIZE)

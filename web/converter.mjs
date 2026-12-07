@@ -192,13 +192,16 @@ function applyRule(destination, source, rule, reverse = false) {
 }
 
 function setEvent(body, flag) { body[0x7F0 + (flag >> 8)] |= flag & 0xFF; }
-function normalizeWolf(body, hd) {
+// eventsFromHd: the TPHD event block was copied as-is, so its own sense/Midna
+// flags stand and none are forced. Mirrors normalize_wolf_abilities.
+function normalizeWolf(body, hd, eventsFromHd) {
   const scent = hd[0x018];
   if (![0xB0, 0xB2, 0xB3, 0xB4, 0xB5].includes(scent)) return;
   body[0x016] = scent;
   body[0x00D] = scent;
   const wordOffset = 0x0CC + Math.floor(scent / 32) * 4;
   writeU32(body, wordOffset, readU32(body, wordOffset) | (1 << (scent % 32)));
+  if (eventsFromHd) return;
   for (const flag of [0x4308, 0x0501, 0x0C10]) setEvent(body, flag);
   if (scent === 0xB0) setEvent(body, 0x2220);
   if (scent === 0xB4) setEvent(body, 0x2240);
@@ -218,7 +221,7 @@ export function tphdToGci(hd, template, { profile = "safe", slot = 0, reference 
     const referenceBody = gcBody(reference, referenceSlot);
     for (const [start, end] of REFERENCE_RANGES) body.set(referenceBody.subarray(start, end), start);
   }
-  if (profile !== "safe") normalizeWolf(body, hd);
+  if (profile !== "safe") normalizeWolf(body, hd, profile === "progress" && !reference);
   const offset = GC_OFFSETS[slot];
   output.set(body, offset);
   const [sum, negative] = checksumPair(body);

@@ -153,7 +153,9 @@ through live gameplay; exact inputs, hashes, and observations are recorded in
 - `progress`: experimental. Adds stage memory, visited-room memory, and event
   flags. TPHD stores these blocks in a different order than GC (event flags at
   `0x1F0`, stage memory at `0x2F0`, visited rooms at `0x6F0`), and the
-  converter reads each from its TPHD position. This preserves more progress
+  converter reads each from its TPHD position. Without a GC reference it keeps
+  the copied TPHD event flags as they are instead of forcing the sense and
+  Midna flags that `balanced` derives. This preserves more progress
   but is the highest-risk profile until the stage and visited-room bits are
   validated against TPHD.
 

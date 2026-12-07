@@ -121,7 +121,9 @@ def set_item_first_bit(body: bytearray, item_id: int) -> None:
     body[word_offset : word_offset + 4] = value.to_bytes(4, "big")
 
 
-def normalize_wolf_abilities(body: bytearray, hd_slot: bytes, report: SlotReport, profile: str) -> None:
+def normalize_wolf_abilities(
+    body: bytearray, hd_slot: bytes, report: SlotReport, profile: str, events_from_hd: bool = False
+) -> None:
     if profile not in ("balanced", "progress"):
         return
 
@@ -132,6 +134,19 @@ def normalize_wolf_abilities(body: bytearray, hd_slot: bytes, report: SlotReport
     body[0x016] = scent_item
     body[0x00D] = scent_item
     set_item_first_bit(body, scent_item)
+    if events_from_hd:
+        # The TPHD event block was copied as-is, so it already holds whatever
+        # sense/Midna/scent flags the HD playthrough had. Forcing them would
+        # claim progress the source does not prove.
+        report.fields.append(
+            FieldResult(
+                "player.wolf_ability_normalization",
+                "derived",
+                f"mapped {SMELL_ITEMS[scent_item]} from HD 0x018 into the GC scent equip and item-first bit; "
+                "event flags kept as copied from the TPHD event block",
+            )
+        )
+        return
     set_event_bit(body, GC_SENSE_EVENT)
     set_event_bit(body, GC_MIDNA_CHARGE_EVENT)
     set_event_bit(body, GC_MIDNA_RIDING_EVENT)
@@ -328,7 +343,8 @@ def build_mapped_body(
             )
 
     if not gc_state_reference_coherent_scene:
-        normalize_wolf_abilities(body, hd_slot, report, profile)
+        events_from_hd = profile == "progress" and gc_state_reference_body is None
+        normalize_wolf_abilities(body, hd_slot, report, profile, events_from_hd)
 
     # Location provenance has three distinct cases. An explicit reference grafts
     # only return_place, so the bundle is genuinely mixed and must not be

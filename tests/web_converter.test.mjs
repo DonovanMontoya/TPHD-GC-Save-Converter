@@ -149,3 +149,16 @@ test("progress reads each TPHD block from its own offset, in both directions",()
   const back=gciToTphd(tphdToGci(hd,template,{slot:0,profile:"progress"}),hdFixture(0x63),{slot:0,profile:"progress"});
   assert.deepEqual([...back.subarray(0x1F0,0x8F0)],[...hd.subarray(0x1F0,0x8F0)],"round trip restores the TPHD block order");
 });
+
+test("progress keeps the copied TPHD event block; balanced still derives wolf flags",()=>{
+  const hd=hdFixture(0); hd.set([0,1],0); hd[0x018]=0xB4;
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const on=(body,flag)=>Boolean(body[0x7F0+(flag>>8)]&(flag&0xFF));
+  const progress=gcBody(tphdToGci(hd,gciFixture(0),{slot:0,profile:"progress"}),0);
+  const balanced=gcBody(tphdToGci(hd,gciFixture(0),{slot:0,profile:"balanced"}),0);
+  for(const flag of [0x4308,0x0501,0x0C10,0x2240]){
+    assert.equal(on(progress,flag),false,`progress must not force ${flag.toString(16)}`);
+    assert.equal(on(balanced,flag),true,`balanced derives ${flag.toString(16)}`);
+  }
+  assert.equal(progress[0x016],0xB4);
+});

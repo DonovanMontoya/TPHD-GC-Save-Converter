@@ -194,9 +194,11 @@ Midna's B charge attack. Targeted probes named `probe-ability_flags_*.gci` and
 `probe-scent_*.gci` exercise those bits directly. Those probes have been
 reported working for scent/sense on the current sample. The
 `probe-ability_flags_midna_charge_ride.gci` result shows that `M_015 = 0x0501`
-plus `M_067 = 0x0C10` restores the Midna multi-target attack. The converter now
-derives this normalization in `balanced` and `progress` when TPHD has a known
-scent item at source offset `0x018`.
+plus `M_067 = 0x0C10` restores the Midna multi-target attack. The converter
+derives this normalization in `balanced`, and in `progress` with a GC
+reference, when TPHD has a known scent item at source offset `0x018`. Plain
+`progress` copies the TPHD event block itself, so it sets only the scent item
+and keeps the copied event flags as they are.
 
 Remaining non-GC / non-convertible TPHD ranges:
 
