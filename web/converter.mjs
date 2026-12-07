@@ -97,22 +97,27 @@ function referenceOverlap(offset, size) {
   return total;
 }
 
-// Share of the GC quest-log body that ends up TPHD-derived; the rest is
+// Share of the output quest-log body that ends up source-derived; the rest is
 // inherited from the destination save. Derived from RULES so the copy on the
 // page cannot drift away from the mapping table.
+//
+// The denominator is the body being written: the 0xA8C-byte GC body going
+// forward, the checksummed 0xDF8-byte TPHD body in reverse. Each rule writes the
+// same number of bytes in both directions, so only the denominator changes.
 //
 // A reference is applied after the mapping rules, so any mapped byte inside
 // REFERENCE_RANGES is overwritten and must not be counted as a TPHD
 // contribution. Under progress that is stage_memory and event_flags, which is
-// most of what the profile appears to transfer.
-export function profileCoverage(profile, { reference = false } = {}) {
+// most of what the profile appears to transfer. References are forward-only.
+export function profileCoverage(profile, { reference = false, reverse = false } = {}) {
   assertProfile(profile);
+  if (reference && reverse) throw new Error("A GC reference only applies to TPHD-to-GC conversions");
   let mapped = 0;
   for (const [name, gcOffset, size, , , confidence] of RULES) {
     if (LOCATION_RULES.has(name) || !enabled(name, confidence, profile)) continue;
     mapped += reference ? size - referenceOverlap(gcOffset, size) : size;
   }
-  return mapped / GC_BODY_SIZE;
+  return mapped / (reverse ? HD_SIZE - 8 : GC_BODY_SIZE);
 }
 
 export function checksumPair(data) {

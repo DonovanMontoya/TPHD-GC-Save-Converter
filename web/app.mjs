@@ -23,7 +23,8 @@ function referenceActive() {
 }
 
 function percent(profile) {
-  return `${Math.round(profileCoverage(profile, { reference: referenceActive() }) * 100)}%`;
+  const reverse = loaded.source?.format === "gc";
+  return `${Math.round(profileCoverage(profile, { reference: referenceActive(), reverse }) * 100)}%`;
 }
 
 // The destination supplies every byte the mapping table does not write, so the
@@ -32,7 +33,7 @@ function describeProfile() {
   const profile = profileSelect.value;
   const share = percent(profile);
   const note = {
-    safe: "Only proven mappings. Your destination save keeps its location and story progress.",
+    safe: "Only conservative, load-tested mappings. Your destination save keeps its location and story progress.",
     balanced: "Experimental. Adds inventory, item flags, and counts.",
     progress: "Experimental and highest risk. Adds stage memory, visited rooms, and event flags.",
   }[profile];

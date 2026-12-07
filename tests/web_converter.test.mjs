@@ -117,3 +117,18 @@ test("profile coverage discounts ranges an explicit reference overwrites", () =>
     assert.equal(profileCoverage(profile, { reference: true }), profileCoverage(profile));
   }
 });
+
+test("reverse coverage is measured against the TPHD body it writes into", () => {
+  // Rules write the same bytes in both directions, but a reverse conversion
+  // patches the 0xDF8-byte checksummed TPHD body, not the 0xA8C-byte GC body.
+  for (const profile of ["safe", "balanced", "progress"]) {
+    const forward = profileCoverage(profile);
+    const reverse = profileCoverage(profile, { reverse: true });
+    assert.ok(Math.abs(forward * 0xA8C - reverse * 0xDF8) < 1e-9, `${profile} must map the same byte count`);
+    assert.ok(reverse < forward);
+  }
+  // progress writes 2,174 bytes: 81% of the GC body but only 61% of the TPHD body.
+  assert.equal(Math.round(profileCoverage("progress") * 100), 81);
+  assert.equal(Math.round(profileCoverage("progress", { reverse: true }) * 100), 61);
+  assert.throws(() => profileCoverage("progress", { reverse: true, reference: true }));
+});
