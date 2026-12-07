@@ -5,6 +5,12 @@ export const GC_LOG_SIZE = 0xA94;
 export const GC_OFFSETS = [0x4048, 0x4ADC, 0x5570];
 export const PROFILES = ["safe", "balanced", "progress"];
 
+// TPHD stores the event block before stage memory: event 0x1F0, stage memory
+// 0x2F0, visited rooms 0x6F0 (GC: 0x7F0, 0x1F0, 0x5F0). Mirrors save_schema.py.
+const TPHD_EVENT_FLAGS = 0x1F0;
+const TPHD_STAGE_MEMORY = 0x2F0;
+const TPHD_VISITED_ROOMS = 0x6F0;
+
 const RULES = [
   ["player.status_a.max_life", 0x000, 2, 0x002, "copy", "observed"],
   ["player.status_a.life", 0x002, 2, 0x004, "copy", "observed"],
@@ -37,9 +43,9 @@ const RULES = [
   ["player.info.player_name", 0x1B4, 0x10, 0x1B4, "cstring", "observed"],
   ["player.info.horse_name", 0x1C5, 0x10, 0x1C5, "cstring", "observed"],
   ["player.info.clear_count", 0x1D6, 1, 0x1D6, "copy", "observed"],
-  ["stage_memory", 0x1F0, 0x400, 0x1F0, "copy", "structural"],
-  ["visited_room_memory", 0x5F0, 0x200, 0x5F0, "copy", "structural"],
-  ["event_flags", 0x7F0, 0x100, 0x7F0, "copy", "structural"],
+  ["stage_memory", 0x1F0, 0x400, TPHD_STAGE_MEMORY, "copy", "structural"],
+  ["visited_room_memory", 0x5F0, 0x200, TPHD_VISITED_ROOMS, "copy", "structural"],
+  ["event_flags", 0x7F0, 0x100, TPHD_EVENT_FLAGS, "copy", "structural"],
   ["minigame_records", 0x940, 0x18, 0x940, "copy", "observed"],
 ];
 

@@ -132,3 +132,20 @@ test("reverse coverage is measured against the TPHD body it writes into", () => 
   assert.equal(Math.round(profileCoverage("progress", { reverse: true }) * 100), 61);
   assert.throws(() => profileCoverage("progress", { reverse: true, reference: true }));
 });
+
+test("progress reads each TPHD block from its own offset, in both directions",()=>{
+  // TPHD order is event 0x1F0, stage memory 0x2F0, visited rooms 0x6F0;
+  // GC order is stage memory 0x1F0, visited rooms 0x5F0, event 0x7F0.
+  const hd=hdFixture(0x71); hd[0x018]=0;
+  hd.fill(0xE1,0x1F0,0x2F0); hd.fill(0x52,0x2F0,0x6F0); hd.fill(0x7B,0x6F0,0x8F0);
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const template=gciFixture(0x41);
+  const body=gcBody(tphdToGci(hd,template,{slot:0,profile:"progress"}),0);
+  assert.ok(body.subarray(0x7F0,0x8F0).every((b)=>b===0xE1),"event flags from TPHD 0x1F0");
+  assert.ok(body.subarray(0x1F0,0x5F0).every((b)=>b===0x52),"stage memory from TPHD 0x2F0");
+  assert.ok(body.subarray(0x5F0,0x7F0).every((b)=>b===0x7B),"visited rooms from TPHD 0x6F0");
+  assert.deepEqual([...body.subarray(0x040,0x09C)],[...gcBody(template,0).subarray(0x040,0x09C)],"location structs stay the template's");
+
+  const back=gciToTphd(tphdToGci(hd,template,{slot:0,profile:"progress"}),hdFixture(0x63),{slot:0,profile:"progress"});
+  assert.deepEqual([...back.subarray(0x1F0,0x8F0)],[...hd.subarray(0x1F0,0x8F0)],"round trip restores the TPHD block order");
+});

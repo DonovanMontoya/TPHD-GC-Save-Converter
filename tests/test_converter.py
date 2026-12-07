@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import tempfile
@@ -14,7 +15,12 @@ from gc_reference_matcher import (
     rank_references,
 )
 from gci_to_tphd import build_tphd_slot, convert_gci_to_tphd
-from save_schema import LOCATION_RULE_NAMES
+from save_schema import (
+    LOCATION_RULE_NAMES,
+    TPHD_EVENT_FLAGS_OFFSET,
+    TPHD_STAGE_MEMORY_OFFSET,
+    TPHD_VISITED_ROOM_OFFSET,
+)
 from tphd_to_gci import (
     GC_GCI_SIZE,
     GC_QUEST_LOG_BODY_SIZE,
@@ -186,13 +192,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(body[0x058:0x064], reference[0x058:0x064])
         self.assertEqual(body[0x040:0x058], quest_log[0x040:0x058])
 
-    def test_progress_maps_structural_ranges(self) -> None:
-        hd_without_scent = bytearray(self.hd)
-        hd_without_scent[0x018] = 0
-        body = build_mapped_body(bytes(hd_without_scent), self.template_log, 0, 0, "progress")[0]
-        self.assertEqual(body[0x1F0:0x5F0], hd_without_scent[0x1F0:0x5F0])
-        self.assertEqual(body[0x5F0:0x7F0], hd_without_scent[0x5F0:0x7F0])
-        self.assertEqual(body[0x7F0:0x8F0], hd_without_scent[0x7F0:0x8F0])
+    def test_progress_reads_each_block_from_its_tphd_offset(self) -> None:
+        hd = bytearray(self.hd)
+        hd[0x018] = 0
+        hd[0x1F0:0x2F0] = bytes([0xE1]) * 0x100
+        hd[0x2F0:0x6F0] = bytes([0x52]) * 0x400
+        hd[0x6F0:0x8F0] = bytes([0x7B]) * 0x200
+        body = build_mapped_body(bytes(hd), self.template_log, 0, 0, "progress")[0]
+        self.assertEqual(body[0x7F0:0x8F0], bytes([0xE1]) * 0x100, "event flags come from TPHD 0x1F0")
+        self.assertEqual(body[0x1F0:0x5F0], bytes([0x52]) * 0x400, "stage memory comes from TPHD 0x2F0")
+        self.assertEqual(body[0x5F0:0x7F0], bytes([0x7B]) * 0x200, "visited rooms come from TPHD 0x6F0")
+        self.assertEqual(body[0x040:0x09C], self.template_log[0x040:0x09C], "location structs stay the template's")
 
     def test_wolf_normalization_runs_after_reference_graft(self) -> None:
         reference = bytes([0] * GC_QUEST_LOG_BODY_SIZE)
@@ -257,6 +267,55 @@ class GciTests(unittest.TestCase):
             self.assertEqual(output[GC_QUEST_LOG_OFFSETS[1] :], template[GC_QUEST_LOG_OFFSETS[1] :])
 
 
+class TphdLayoutEvidenceTests(unittest.TestCase):
+    """The event-block position is checked against real saves, not assumed.
+
+    tests/data/tphd_event_windows.csv holds two raw 0x100-byte windows from
+    each of the 30 Cemu collection saves summarised in
+    docs/cemu-collection-summary.csv: TPHD 0x1F0..0x2EF and 0x7F0..0x8EF.
+    """
+
+    SENSE = 0x4308
+    MIDNA_CHARGE = 0x0501
+    MIDNA_RIDING = 0x0C10
+    MIDNA_REVIVED = 0x1E08
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        path = Path(__file__).parent / "data" / "tphd_event_windows.csv"
+        with path.open(newline="") as handle:
+            cls.saves = list(csv.DictReader(handle))
+
+    @staticmethod
+    def flag(window: bytes, event_flag: int) -> bool:
+        return bool(window[event_flag >> 8] & (event_flag & 0xFF))
+
+    def test_schema_offsets_are_contiguous_in_event_stage_visited_order(self) -> None:
+        self.assertEqual(TPHD_EVENT_FLAGS_OFFSET, 0x1F0)
+        self.assertEqual(TPHD_STAGE_MEMORY_OFFSET, TPHD_EVENT_FLAGS_OFFSET + 0x100)
+        self.assertEqual(TPHD_VISITED_ROOM_OFFSET, TPHD_STAGE_MEMORY_OFFSET + 0x400)
+
+    def test_event_flags_are_read_at_0x1f0_not_0x7f0(self) -> None:
+        self.assertEqual(len(self.saves), 30)
+        for save in self.saves:
+            label = f"{save['group']} {save['save']}"
+            at_1f0 = bytes.fromhex(save["hd_0x1f0"])
+            at_7f0 = bytes.fromhex(save["hd_0x7f0"])
+            # Every save in the collection is past the point where these are set.
+            for flag in (self.SENSE, self.MIDNA_CHARGE, self.MIDNA_RIDING):
+                self.assertTrue(self.flag(at_1f0, flag), f"{label}: {flag:#06x} at 0x1F0")
+                self.assertFalse(self.flag(at_7f0, flag), f"{label}: {flag:#06x} at 0x7F0")
+
+    def test_midna_revived_turns_on_from_arbiters_grounds(self) -> None:
+        arbiters_grounds = 4
+        for save in self.saves:
+            # Groups are "N.Dungeon (...)" in story order; the "Bonus" group is post-game.
+            number = save["group"].split(".")[0]
+            past_arbiters = not number.isdigit() or int(number) >= arbiters_grounds
+            revived = self.flag(bytes.fromhex(save["hd_0x1f0"]), self.MIDNA_REVIVED)
+            self.assertEqual(revived, past_arbiters, f"{save['group']} {save['save']}")
+
+
 class ReverseConversionTests(unittest.TestCase):
     def test_safe_reverse_maps_shifted_status_and_preserves_hd_only_bytes(self) -> None:
         gci = make_gci(0x40)
@@ -278,9 +337,9 @@ class ReverseConversionTests(unittest.TestCase):
         body[0x5F0:0x7F0] = bytes([0x52]) * 0x200
         body[0x7F0:0x8F0] = bytes([0x73]) * 0x100
         converted, _report = build_tphd_slot(bytes(body), make_hd_slot(), 0, "progress")
-        self.assertEqual(converted[0x1F0:0x5F0], body[0x1F0:0x5F0])
-        self.assertEqual(converted[0x5F0:0x7F0], body[0x5F0:0x7F0])
-        self.assertEqual(converted[0x7F0:0x8F0], body[0x7F0:0x8F0])
+        self.assertEqual(converted[0x1F0:0x2F0], body[0x7F0:0x8F0], "event flags land at TPHD 0x1F0")
+        self.assertEqual(converted[0x2F0:0x6F0], body[0x1F0:0x5F0], "stage memory lands at TPHD 0x2F0")
+        self.assertEqual(converted[0x6F0:0x8F0], body[0x5F0:0x7F0], "visited rooms land at TPHD 0x6F0")
 
     def test_reverse_end_to_end_rejects_bad_gci_and_writes_valid_slot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
