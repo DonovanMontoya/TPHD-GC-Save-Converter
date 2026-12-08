@@ -10,6 +10,59 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+# TPHD keeps the three GC progression blocks but stores them in a different
+# order: the 0x100-byte event block comes first, directly after the player
+# struct, followed by stage memory and visited-room memory.
+#
+#   block                  GC body   TPHD slot
+#   event flags   (0x100)  0x7F0     0x1F0
+#   stage memory  (0x400)  0x1F0     0x2F0
+#   visited rooms (0x200)  0x5F0     0x6F0
+#
+# Evidence: in all 30 saves of the Cemu collection, GC flags that every save
+# past the opening has set (sense 0x4308, Midna charge 0x0501, riding 0x0C10)
+# are set when the event block is read at TPHD 0x1F0 and never at 0x7F0, and
+# Midna-revived 0x1E08 is set from Arbiter's Grounds onward only. See
+# tests/data/tphd_event_windows.csv and its test. The stage and visited-room
+# positions follow from the blocks being contiguous; their bit semantics are
+# still unvalidated, which is why the rules stay "structural".
+TPHD_EVENT_FLAGS_OFFSET = 0x1F0
+TPHD_STAGE_MEMORY_OFFSET = 0x2F0
+TPHD_VISITED_ROOM_OFFSET = 0x6F0
+
+# GameCube rupee capacity by wallet size 0-2. TPHD has a fourth wallet size and
+# larger capacities: the Cemu collection holds wallet size 3, 500 rupees in
+# wallet 0 and 2000 in wallet 2, so converted values are clamped.
+GC_WALLET_CAPACITY = (300, 600, 1000)
+
+# Inventory item IDs TPHD uses that GameCube has no item for. Every collection
+# save from the Temple of Time onward holds 0xE8 in inventory slot 7, a slot
+# the GameCube item wheel never fills.
+HD_ONLY_ITEM_IDS = frozenset({0xE8})
+
+# OSTime values are big-endian tick counts since 2000-01-01. TPHD counts them
+# on the Wii U timer; GameCube reads the same fields at its own timer rate.
+# Copied raw, the 30 collection saves show save dates in 2031-2032 and about
+# 1.53x their play time; on the Wii U clock they date from October 2020 to
+# January 2021, in dungeon order.
+WIIU_TIMER_HZ = 62_156_250
+GC_TIMER_HZ = 40_500_000
+
+# Conversion-rule name -> offsets, relative to the rule start, of the 8-byte
+# OSTime values inside it: the save date (status_b) and the play time.
+OSTIME_FIELDS: dict[str, tuple[int, ...]] = {
+    "player.status_b": (0x00,),
+    "player.info.total_time": (0x00,),
+}
+
+
+def rescale_ostime(buffer: bytearray, offset: int, from_hz: int, to_hz: int) -> None:
+    """Convert one big-endian 8-byte OSTime value between timer rates in place."""
+
+    ticks = int.from_bytes(buffer[offset : offset + 8], "big")
+    buffer[offset : offset + 8] = (ticks * to_hz // from_hz).to_bytes(8, "big")
+
+
 @dataclass(frozen=True)
 class FieldDef:
     name: str
@@ -126,9 +179,9 @@ TPHD_FIELDS: tuple[FieldDef, ...] = (
     FieldDef("player.info.clear_count", 0x1D6, 0x01, "u8", "observed"),
     FieldDef("player.info.extra_or_padding", 0x1D7, 0x09, "bytes", "sample_zero", "Zero in current sample"),
     FieldDef("player.config_or_hd_options", 0x1E0, 0x10, "bytes", "observed_constant", "Same 16 bytes in all current samples; not byte-compatible with GC config"),
-    FieldDef("stage_memory", 0x1F0, 0x400, "dSv_memory_c[32]", "structural", "Same size/position as GC; per-stage flag bits still need validation"),
-    FieldDef("visited_room_memory", 0x5F0, 0x200, "dSv_memory2_c[64]", "structural", "Same size/position as GC; visited-room bit semantics still need validation"),
-    FieldDef("event_flags", 0x7F0, 0x100, "bytes", "structural", "Same size/position as GC; event labels still need bit-level validation"),
+    FieldDef("event_flags", TPHD_EVENT_FLAGS_OFFSET, 0x100, "bytes", "structural", "dSv_event_c, stored first in TPHD (GC 0x7F0); GC flag numbering matches for the flags checked so far"),
+    FieldDef("stage_memory", TPHD_STAGE_MEMORY_OFFSET, 0x400, "dSv_memory_c[32]", "structural", "Same size as GC, stored after the event block (GC 0x1F0); per-stage flag bits still need validation"),
+    FieldDef("visited_room_memory", TPHD_VISITED_ROOM_OFFSET, 0x200, "dSv_memory2_c[64]", "structural", "Same size as GC, stored last (GC 0x5F0); visited-room bit semantics still need validation"),
     FieldDef("hd.current_stage_name", 0x8F0, 0x08, "cstring", "observed", "Not present in GC reserve"),
     FieldDef("hd.current_position_or_restart", 0x8F8, 0x18, "bytes", "observed", "Contains float-looking coordinates and packed room/spawn/layer bytes; needs controlled save validation"),
     FieldDef("hd.current_stage_padding", 0x910, 0x2E, "bytes", "sample_zero", "Zero in current sample"),
@@ -186,9 +239,9 @@ CONVERSION_RULES: tuple[ConversionRule, ...] = (
     ConversionRule("player.info.horse_name", 0x1C5, 0x10, 0x1C5, "cstring", "observed"),
     ConversionRule("player.info.clear_count", 0x1D6, 0x01, 0x1D6, "copy", "observed"),
     ConversionRule("player.config", 0x1E0, 0x0C, None, "template", "unknown", "HD config/options differ"),
-    ConversionRule("stage_memory", 0x1F0, 0x400, 0x1F0, "copy", "structural", "Same struct envelope as GC; requires bit-level validation"),
-    ConversionRule("visited_room_memory", 0x5F0, 0x200, 0x5F0, "copy", "structural", "Same struct envelope as GC"),
-    ConversionRule("event_flags", 0x7F0, 0x100, 0x7F0, "copy", "structural", "Requires event label compatibility check"),
+    ConversionRule("stage_memory", 0x1F0, 0x400, TPHD_STAGE_MEMORY_OFFSET, "copy", "structural", "TPHD stores it at 0x2F0; requires bit-level validation"),
+    ConversionRule("visited_room_memory", 0x5F0, 0x200, TPHD_VISITED_ROOM_OFFSET, "copy", "structural", "TPHD stores it at 0x6F0"),
+    ConversionRule("event_flags", 0x7F0, 0x100, TPHD_EVENT_FLAGS_OFFSET, "copy", "structural", "TPHD stores it at 0x1F0; individual event labels still need checking"),
     ConversionRule("reserve", 0x8F0, 0x50, None, "template", "unknown", "HD contents differ"),
     ConversionRule("minigame_records", 0x940, 0x18, 0x940, "copy", "observed"),
     ConversionRule("hd_extra_tail", 0xA94, 0x364, 0xA94, "drop", "unknown"),

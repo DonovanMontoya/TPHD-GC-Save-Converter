@@ -142,6 +142,13 @@ through live gameplay; exact inputs, hashes, and observations are recorded in
 
 ## Profiles
 
+Every profile clamps the wallet to what GameCube supports: TPHD has a fourth
+wallet size and larger capacities, so wallet size 3 becomes 2 and rupees are
+capped at 300/600/1000. From `balanced` up, the TPHD-only item TPHD keeps in
+inventory slot 7 (`0xE8`) is removed along with its item-wheel entry. Play
+time and the save date are tick counts on each console's own timer, so they
+are rescaled between the Wii U and GameCube clocks in both directions.
+
 - `safe`: most likely to load. Copies player/horse names, health, rupees, play
   time, death count, and clear count. Most progression remains from the GC
   template.
@@ -151,8 +158,13 @@ through live gameplay; exact inputs, hashes, and observations are recorded in
   map location structs; no profile does. To move location state, supply a
   paired GC reference, which grafts its return place.
 - `progress`: experimental. Adds stage memory, visited-room memory, and event
-  flags. This preserves more progress but is the highest-risk profile until
-  those flags are fully validated against TPHD.
+  flags. TPHD stores these blocks in a different order than GC (event flags at
+  `0x1F0`, stage memory at `0x2F0`, visited rooms at `0x6F0`), and the
+  converter reads each from its TPHD position. Without a GC reference it keeps
+  the copied TPHD event flags as they are instead of forcing the sense and
+  Midna flags that `balanced` derives. This preserves more progress
+  but is the highest-risk profile until the stage and visited-room bits are
+  validated against TPHD.
 
 ```bash
 python3 tphd_to_gci.py CemuSave exported-safe.gci --profile safe
@@ -174,9 +186,12 @@ deeper reverse engineering.
 
 Current status: the schema-based safe export loads in Dolphin for the provided
 sample save. The current balanced and progress profiles skip every location
-struct. Only a paired `progress` export of that shape has been load-tested
-(2026-08-14, see `docs/dolphin-test-log.md`); `balanced` has not been re-tested
-since the change, and progress still needs semantic validation across more saves.
+struct. Before the TPHD block-order fix, `progress` copied the three progress
+blocks from the GC offsets, which read the wrong TPHD bytes. No Dolphin run has
+covered a `progress` export made after that fix yet; the 2026-08-14 paired run
+in `docs/dolphin-test-log.md` predates it. `balanced` does not copy those
+blocks and is unaffected by the fix, but has not been re-tested since the
+location-struct change.
 
 ## Current Mapping Aids
 
@@ -225,9 +240,10 @@ Those artifacts still carried `player.horse_place`, `player.field_last_stay`,
 and `player.last_mark` from TPHD, so their load results are not evidence for
 the current mapping.
 
-The load evidence for the shape that ships today is the 2026-08-14
-re-validation in `docs/dolphin-test-log.md`: a regenerated paired `progress`
-export reached `F_SP121` room 2 and went on to load actor archives, so it
+The most recent load evidence is the 2026-08-14 re-validation in
+`docs/dolphin-test-log.md`, which predates the TPHD block-order fix (that fix
+changes where visited rooms are read from, even in paired mode). A regenerated
+paired `progress` export reached `F_SP121` room 2 and went on to load actor archives, so it
 reaches live gameplay rather than stalling in a menu. That run is a stage/room
 load observation on the Null backend and does not by itself verify rupees,
 scent, or Midna riding.

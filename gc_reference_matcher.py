@@ -10,6 +10,7 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from save_schema import TPHD_EVENT_FLAGS_OFFSET, TPHD_STAGE_MEMORY_OFFSET, TPHD_VISITED_ROOM_OFFSET
 from tphd_to_gci import (
     GC_GCI_SIZE,
     GC_QUEST_LOG_BODY_SIZE,
@@ -210,9 +211,13 @@ def score_reference(hd: bytes, reference: ReferenceSlot) -> MatchScore:
     gc_stage = c_string(body, 0x058, 8)
     stage_penalty = 0 if hd_stage == gc_stage else 20_000
 
-    event_bits = differing_bits(hd[0x7F0:0x8F0], body[0x7F0:0x8F0])
-    stage_bits = differing_bits(hd[0x1F0:0x5F0], body[0x1F0:0x5F0])
-    visited_bits = differing_bits(hd[0x5F0:0x7F0], body[0x5F0:0x7F0])
+    # TPHD stores these three blocks in a different order than GC.
+    hd_events = hd[TPHD_EVENT_FLAGS_OFFSET : TPHD_EVENT_FLAGS_OFFSET + 0x100]
+    hd_stage_memory = hd[TPHD_STAGE_MEMORY_OFFSET : TPHD_STAGE_MEMORY_OFFSET + 0x400]
+    hd_visited_rooms = hd[TPHD_VISITED_ROOM_OFFSET : TPHD_VISITED_ROOM_OFFSET + 0x200]
+    event_bits = differing_bits(hd_events, body[0x7F0:0x8F0])
+    stage_bits = differing_bits(hd_stage_memory, body[0x1F0:0x5F0])
+    visited_bits = differing_bits(hd_visited_rooms, body[0x5F0:0x7F0])
 
     # These ranges have been individually load-tested and carry coarse item
     # progression without letting volatile rupee/play-time values dominate.
@@ -230,10 +235,9 @@ def score_reference(hd: bytes, reference: ReferenceSlot) -> MatchScore:
         + (50 if hd_scent != gc_scent else 0)
     )
 
-    # Cross-platform event and stage-memory bits are not assumed equivalent.
-    # Their distances are deliberately weak tie-breakers: the known paired
-    # wooden-sword save proves raw bit similarity can otherwise select an
-    # earlier, semantically wrong GC state.
+    # Event and stage-memory distances stay weak tie-breakers. Before the TPHD
+    # block offsets were corrected they compared unrelated bytes; their weights
+    # are unchanged so the exact-stage and item/status terms still dominate.
     total = (
         stage_penalty
         + item_bytes * 12

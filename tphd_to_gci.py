@@ -16,7 +16,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from save_schema import CONVERSION_RULES, LOCATION_RULE_NAMES, ConversionRule
+from save_schema import (
+    CONVERSION_RULES,
+    GC_TIMER_HZ,
+    GC_WALLET_CAPACITY,
+    HD_ONLY_ITEM_IDS,
+    LOCATION_RULE_NAMES,
+    OSTIME_FIELDS,
+    WIIU_TIMER_HZ,
+    ConversionRule,
+    rescale_ostime,
+)
 
 
 HD_QUEST_LOG_SIZE = 0xE00
@@ -121,7 +131,9 @@ def set_item_first_bit(body: bytearray, item_id: int) -> None:
     body[word_offset : word_offset + 4] = value.to_bytes(4, "big")
 
 
-def normalize_wolf_abilities(body: bytearray, hd_slot: bytes, report: SlotReport, profile: str) -> None:
+def normalize_wolf_abilities(
+    body: bytearray, hd_slot: bytes, report: SlotReport, profile: str, events_from_hd: bool = False
+) -> None:
     if profile not in ("balanced", "progress"):
         return
 
@@ -132,6 +144,19 @@ def normalize_wolf_abilities(body: bytearray, hd_slot: bytes, report: SlotReport
     body[0x016] = scent_item
     body[0x00D] = scent_item
     set_item_first_bit(body, scent_item)
+    if events_from_hd:
+        # The TPHD event block was copied as-is, so it already holds whatever
+        # sense/Midna/scent flags the HD playthrough had. Forcing them would
+        # claim progress the source does not prove.
+        report.fields.append(
+            FieldResult(
+                "player.wolf_ability_normalization",
+                "derived",
+                f"mapped {SMELL_ITEMS[scent_item]} from HD 0x018 into the GC scent equip and item-first bit; "
+                "event flags kept as copied from the TPHD event block",
+            )
+        )
+        return
     set_event_bit(body, GC_SENSE_EVENT)
     set_event_bit(body, GC_MIDNA_CHARGE_EVENT)
     set_event_bit(body, GC_MIDNA_RIDING_EVENT)
@@ -146,6 +171,47 @@ def normalize_wolf_abilities(body: bytearray, hd_slot: bytes, report: SlotReport
             "player.wolf_ability_normalization",
             "derived",
             f"mapped {SMELL_ITEMS[scent_item]} from HD 0x018; set GC scent equip, item-first bit, sense flag 0x4308, Midna charge flag 0x0501, and Midna riding flag 0x0c10",
+        )
+    )
+
+
+def normalize_gc_limits(body: bytearray, report: SlotReport) -> None:
+    """Bring TPHD values the GameCube game cannot represent back into range."""
+
+    wallet = body[0x019]
+    rupees = int.from_bytes(body[0x004:0x006], "big")
+    gc_wallet = min(wallet, len(GC_WALLET_CAPACITY) - 1)
+    gc_rupees = min(rupees, GC_WALLET_CAPACITY[gc_wallet])
+    if (gc_wallet, gc_rupees) != (wallet, rupees):
+        body[0x019] = gc_wallet
+        body[0x004:0x006] = gc_rupees.to_bytes(2, "big")
+        report.fields.append(
+            FieldResult(
+                "player.status_a.wallet",
+                "derived",
+                f"TPHD wallet size {wallet} with {rupees} rupees -> GC wallet size {gc_wallet} "
+                f"(max {GC_WALLET_CAPACITY[gc_wallet]}) with {gc_rupees} rupees",
+            )
+        )
+
+    removed = [slot for slot in range(24) if body[0x09C + slot] in HD_ONLY_ITEM_IDS]
+    if not removed:
+        return
+    for slot in removed:
+        body[0x09C + slot] = 0xFF
+    # 0x0B4 lists inventory slots in wheel order; select/mix items (except the
+    # scent in select slot 2, 0x00D) also refer to inventory slots.
+    lineup = [slot for slot in body[0x0B4:0x0CC] if slot != 0xFF and slot not in removed]
+    body[0x0B4:0x0CC] = bytes(lineup + [0xFF] * (24 - len(lineup)))
+    for offset in (0x00B, 0x00C, 0x00E, 0x00F, 0x010, 0x011, 0x012):
+        if body[offset] in removed:
+            body[offset] = 0xFF
+    report.fields.append(
+        FieldResult(
+            "player.items.hd_only",
+            "dropped",
+            "removed TPHD-only inventory item(s) with no GameCube data from slot(s) "
+            + ", ".join(str(slot) for slot in removed),
         )
     )
 
@@ -250,11 +316,15 @@ def apply_conversion_rule(body: bytearray, hd_slot: bytes, report: SlotReport, r
         body[rule.gc_offset : rule.gc_offset + rule.size] = hd_slot[
             rule.source_offset : rule.source_offset + rule.size
         ]
+        clock_offsets = OSTIME_FIELDS.get(rule.name, ())
+        for relative in clock_offsets:
+            rescale_ostime(body, rule.gc_offset + relative, WIIU_TIMER_HZ, GC_TIMER_HZ)
+        clock_note = "; OSTime converted from the Wii U clock to the GameCube clock" if clock_offsets else ""
         report.fields.append(
             FieldResult(
                 rule.name,
                 rule.confidence,
-                f"copied 0x{rule.size:x} bytes from HD 0x{rule.source_offset:x} to GC 0x{rule.gc_offset:x}",
+                f"copied 0x{rule.size:x} bytes from HD 0x{rule.source_offset:x} to GC 0x{rule.gc_offset:x}{clock_note}",
             )
         )
     elif rule.strategy == "cstring":
@@ -328,7 +398,9 @@ def build_mapped_body(
             )
 
     if not gc_state_reference_coherent_scene:
-        normalize_wolf_abilities(body, hd_slot, report, profile)
+        events_from_hd = profile == "progress" and gc_state_reference_body is None
+        normalize_wolf_abilities(body, hd_slot, report, profile, events_from_hd)
+    normalize_gc_limits(body, report)
 
     # Location provenance has three distinct cases. An explicit reference grafts
     # only return_place, so the bundle is genuinely mixed and must not be

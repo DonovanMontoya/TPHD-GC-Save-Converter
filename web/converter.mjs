@@ -5,6 +5,27 @@ export const GC_LOG_SIZE = 0xA94;
 export const GC_OFFSETS = [0x4048, 0x4ADC, 0x5570];
 export const PROFILES = ["safe", "balanced", "progress"];
 
+// TPHD stores the event block before stage memory: event 0x1F0, stage memory
+// 0x2F0, visited rooms 0x6F0 (GC: 0x7F0, 0x1F0, 0x5F0). Mirrors save_schema.py.
+const TPHD_EVENT_FLAGS = 0x1F0;
+const TPHD_STAGE_MEMORY = 0x2F0;
+const TPHD_VISITED_ROOMS = 0x6F0;
+
+// Mirrors GC_WALLET_CAPACITY and HD_ONLY_ITEM_IDS in save_schema.py.
+const GC_WALLET_CAPACITY = [300, 600, 1000];
+const HD_ONLY_ITEM_IDS = new Set([0xE8]);
+
+// Mirrors WIIU_TIMER_HZ, GC_TIMER_HZ and OSTIME_FIELDS in save_schema.py: the
+// save date and play time are 8-byte tick counts on each console's own timer.
+const WIIU_TIMER_HZ = 62_156_250n;
+const GC_TIMER_HZ = 40_500_000n;
+const OSTIME_FIELDS = { "player.status_b": [0x00], "player.info.total_time": [0x00] };
+
+function rescaleOsTime(data, offset, fromHz, toHz) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  view.setBigUint64(offset, (view.getBigUint64(offset, false) * toHz) / fromHz, false);
+}
+
 const RULES = [
   ["player.status_a.max_life", 0x000, 2, 0x002, "copy", "observed"],
   ["player.status_a.life", 0x002, 2, 0x004, "copy", "observed"],
@@ -37,9 +58,9 @@ const RULES = [
   ["player.info.player_name", 0x1B4, 0x10, 0x1B4, "cstring", "observed"],
   ["player.info.horse_name", 0x1C5, 0x10, 0x1C5, "cstring", "observed"],
   ["player.info.clear_count", 0x1D6, 1, 0x1D6, "copy", "observed"],
-  ["stage_memory", 0x1F0, 0x400, 0x1F0, "copy", "structural"],
-  ["visited_room_memory", 0x5F0, 0x200, 0x5F0, "copy", "structural"],
-  ["event_flags", 0x7F0, 0x100, 0x7F0, "copy", "structural"],
+  ["stage_memory", 0x1F0, 0x400, TPHD_STAGE_MEMORY, "copy", "structural"],
+  ["visited_room_memory", 0x5F0, 0x200, TPHD_VISITED_ROOMS, "copy", "structural"],
+  ["event_flags", 0x7F0, 0x100, TPHD_EVENT_FLAGS, "copy", "structural"],
   ["minigame_records", 0x940, 0x18, 0x940, "copy", "observed"],
 ];
 
@@ -178,24 +199,47 @@ function copyCString(destination, dstOffset, source, srcOffset, size) {
 }
 
 function applyRule(destination, source, rule, reverse = false) {
-  const [, gcOffset, size, hdOffset, strategy] = rule;
+  const [name, gcOffset, size, hdOffset, strategy] = rule;
   const dst = reverse ? hdOffset : gcOffset;
   const src = reverse ? gcOffset : hdOffset;
-  if (strategy === "cstring") copyCString(destination, dst, source, src, size);
-  else destination.set(source.subarray(src, src + size), dst);
+  if (strategy === "cstring") return copyCString(destination, dst, source, src, size);
+  destination.set(source.subarray(src, src + size), dst);
+  const [fromHz, toHz] = reverse ? [GC_TIMER_HZ, WIIU_TIMER_HZ] : [WIIU_TIMER_HZ, GC_TIMER_HZ];
+  for (const relative of OSTIME_FIELDS[name] ?? []) rescaleOsTime(destination, dst + relative, fromHz, toHz);
 }
 
 function setEvent(body, flag) { body[0x7F0 + (flag >> 8)] |= flag & 0xFF; }
-function normalizeWolf(body, hd) {
+// eventsFromHd: the TPHD event block was copied as-is, so its own sense/Midna
+// flags stand and none are forced. Mirrors normalize_wolf_abilities.
+function normalizeWolf(body, hd, eventsFromHd) {
   const scent = hd[0x018];
   if (![0xB0, 0xB2, 0xB3, 0xB4, 0xB5].includes(scent)) return;
   body[0x016] = scent;
   body[0x00D] = scent;
   const wordOffset = 0x0CC + Math.floor(scent / 32) * 4;
   writeU32(body, wordOffset, readU32(body, wordOffset) | (1 << (scent % 32)));
+  if (eventsFromHd) return;
   for (const flag of [0x4308, 0x0501, 0x0C10]) setEvent(body, flag);
   if (scent === 0xB0) setEvent(body, 0x2220);
   if (scent === 0xB4) setEvent(body, 0x2240);
+}
+
+// Mirrors normalize_gc_limits in tphd_to_gci.py.
+function normalizeGcLimits(body) {
+  const wallet = Math.min(body[0x019], GC_WALLET_CAPACITY.length - 1);
+  body[0x019] = wallet;
+  const rupees = Math.min((body[0x004] << 8) | body[0x005], GC_WALLET_CAPACITY[wallet]);
+  body.set([rupees >> 8, rupees & 0xFF], 0x004);
+  const removed = [];
+  for (let slot = 0; slot < 24; slot++) if (HD_ONLY_ITEM_IDS.has(body[0x09C + slot])) removed.push(slot);
+  if (!removed.length) return;
+  for (const slot of removed) body[0x09C + slot] = 0xFF;
+  const lineup = [...body.subarray(0x0B4, 0x0CC)].filter((slot) => slot !== 0xFF && !removed.includes(slot));
+  body.fill(0xFF, 0x0B4, 0x0CC);
+  body.set(lineup, 0x0B4);
+  for (const offset of [0x00B, 0x00C, 0x00E, 0x00F, 0x010, 0x011, 0x012]) {
+    if (removed.includes(body[offset])) body[offset] = 0xFF;
+  }
 }
 
 export function tphdToGci(hd, template, { profile = "safe", slot = 0, reference = null, referenceSlot = 0 } = {}) {
@@ -212,7 +256,8 @@ export function tphdToGci(hd, template, { profile = "safe", slot = 0, reference 
     const referenceBody = gcBody(reference, referenceSlot);
     for (const [start, end] of REFERENCE_RANGES) body.set(referenceBody.subarray(start, end), start);
   }
-  if (profile !== "safe") normalizeWolf(body, hd);
+  if (profile !== "safe") normalizeWolf(body, hd, profile === "progress" && !reference);
+  normalizeGcLimits(body);
   const offset = GC_OFFSETS[slot];
   output.set(body, offset);
   const [sum, negative] = checksumPair(body);

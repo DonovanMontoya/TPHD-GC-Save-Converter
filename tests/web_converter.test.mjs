@@ -132,3 +132,59 @@ test("reverse coverage is measured against the TPHD body it writes into", () => 
   assert.equal(Math.round(profileCoverage("progress", { reverse: true }) * 100), 61);
   assert.throws(() => profileCoverage("progress", { reverse: true, reference: true }));
 });
+
+test("progress reads each TPHD block from its own offset, in both directions",()=>{
+  // TPHD order is event 0x1F0, stage memory 0x2F0, visited rooms 0x6F0;
+  // GC order is stage memory 0x1F0, visited rooms 0x5F0, event 0x7F0.
+  const hd=hdFixture(0x71); hd[0x018]=0;
+  hd.fill(0xE1,0x1F0,0x2F0); hd.fill(0x52,0x2F0,0x6F0); hd.fill(0x7B,0x6F0,0x8F0);
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const template=gciFixture(0x41);
+  const body=gcBody(tphdToGci(hd,template,{slot:0,profile:"progress"}),0);
+  assert.ok(body.subarray(0x7F0,0x8F0).every((b)=>b===0xE1),"event flags from TPHD 0x1F0");
+  assert.ok(body.subarray(0x1F0,0x5F0).every((b)=>b===0x52),"stage memory from TPHD 0x2F0");
+  assert.ok(body.subarray(0x5F0,0x7F0).every((b)=>b===0x7B),"visited rooms from TPHD 0x6F0");
+  assert.deepEqual([...body.subarray(0x040,0x09C)],[...gcBody(template,0).subarray(0x040,0x09C)],"location structs stay the template's");
+
+  const back=gciToTphd(tphdToGci(hd,template,{slot:0,profile:"progress"}),hdFixture(0x63),{slot:0,profile:"progress"});
+  assert.deepEqual([...back.subarray(0x1F0,0x8F0)],[...hd.subarray(0x1F0,0x8F0)],"round trip restores the TPHD block order");
+});
+
+test("progress keeps the copied TPHD event block; balanced still derives wolf flags",()=>{
+  const hd=hdFixture(0); hd.set([0,1],0); hd[0x018]=0xB4;
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const on=(body,flag)=>Boolean(body[0x7F0+(flag>>8)]&(flag&0xFF));
+  const progress=gcBody(tphdToGci(hd,gciFixture(0),{slot:0,profile:"progress"}),0);
+  const balanced=gcBody(tphdToGci(hd,gciFixture(0),{slot:0,profile:"balanced"}),0);
+  for(const flag of [0x4308,0x0501,0x0C10,0x2240]){
+    assert.equal(on(progress,flag),false,`progress must not force ${flag.toString(16)}`);
+    assert.equal(on(balanced,flag),true,`balanced derives ${flag.toString(16)}`);
+  }
+  assert.equal(progress[0x016],0xB4);
+});
+
+test("wallet is clamped to GC limits and the HD-only item leaves the wheel",()=>{
+  const hd=hdFixture(0x71);
+  hd[0x01B]=3; hd.set([0x0C,0xD3],0x006); // wallet size 3, 3283 rupees
+  hd.set([0x40,0x48,0x41,0x45,0x43,0x3E,0x42,0xE8,...new Array(16).fill(0xFF)],0x09C);
+  hd.set([7,0,1,2,3,4,5,6,...new Array(16).fill(0xFF)],0x0B4);
+  hd[0x00D]=7;
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const body=gcBody(tphdToGci(hd,gciFixture(),{slot:0,profile:"balanced"}),0);
+  assert.equal(body[0x019],2);
+  assert.equal((body[0x004]<<8)|body[0x005],1000);
+  assert.equal(body[0x09C+7],0xFF);
+  assert.deepEqual([...body.subarray(0x0B4,0x0BC)],[0,1,2,3,4,5,6,0xFF]);
+  assert.equal(body[0x00B],0xFF);
+});
+
+test("play time converts between the Wii U and GameCube clocks in both directions",()=>{
+  const hd=hdFixture(0x71);
+  new DataView(hd.buffer).setBigUint64(0x1A8,40n*3600n*62_156_250n,false);
+  const pair=checksumPair(hd.subarray(0,-8)); writeU32(hd,0xDF8,pair[0]); writeU32(hd,0xDFC,pair[1]);
+  const gci=tphdToGci(hd,gciFixture(),{slot:0,profile:"safe"});
+  const body=gcBody(gci,0);
+  assert.equal(new DataView(body.buffer,body.byteOffset).getBigUint64(0x1A8,false),40n*3600n*40_500_000n);
+  const back=gciToTphd(gci,hdFixture(0x63),{slot:0,profile:"safe"});
+  assert.equal(new DataView(back.buffer).getBigUint64(0x1A8,false),40n*3600n*62_156_250n);
+});
