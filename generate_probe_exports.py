@@ -17,10 +17,13 @@ from tphd_to_gci import (
     GC_QUEST_LOG_OFFSETS,
     GC_QUEST_LOG_SIZE,
     build_mapped_body,
-    checksum_pair,
+    copy_c_string,
     find_default_template,
     find_cemu_slots,
     parse_slot_index,
+    patch_slot,
+    set_event_bit,
+    set_item_first_bit,
     validate_gci_template,
     validate_hd_slot,
 )
@@ -131,15 +134,6 @@ PROGRESS_RULES = [
 ]
 
 
-def copy_c_string(dst: bytearray, dst_offset: int, src: bytes, src_offset: int, size: int) -> None:
-    dst[dst_offset : dst_offset + size] = b"\x00" * size
-    raw = src[src_offset : src_offset + size]
-    end = raw.find(b"\x00")
-    if end == -1:
-        end = size
-    dst[dst_offset : dst_offset + end] = raw[:end]
-
-
 def apply_rule(body: bytearray, hd: bytes, name: str) -> None:
     rule = next(rule for rule in CONVERSION_RULES if rule.name == name)
     if rule.source_offset is None:
@@ -152,15 +146,6 @@ def apply_rule(body: bytearray, hd: bytes, name: str) -> None:
         copy_c_string(body, rule.gc_offset, hd, rule.source_offset, rule.size)
     else:
         raise ValueError(f"unsupported strategy {rule.strategy}")
-
-
-def patch_slot(out: bytearray, body: bytes, slot: int) -> None:
-    offset = GC_QUEST_LOG_OFFSETS[slot]
-    out[offset : offset + GC_QUEST_LOG_BODY_SIZE] = body
-    csum, nsum = checksum_pair(body)
-    out[offset + GC_QUEST_LOG_BODY_SIZE : offset + GC_QUEST_LOG_SIZE] = (
-        csum.to_bytes(4, "big") + nsum.to_bytes(4, "big")
-    )
 
 
 def build_probe(hd: bytes, template: bytes, slot: int, extra_rules: list[str]) -> bytes:
@@ -364,18 +349,6 @@ def build_wolf_ability_probe(hd: bytes, template: bytes, slot: int, name: str) -
 
     patch_slot(out, bytes(body), slot)
     return bytes(out)
-
-
-def set_event_bit(body: bytearray, event_flag: int) -> None:
-    body[0x7F0 + (event_flag >> 8)] |= event_flag & 0xFF
-
-
-def set_item_first_bit(body: bytearray, item_id: int) -> None:
-    word_offset = 0x0CC + (item_id // 32) * 4
-    bit = item_id % 32
-    value = int.from_bytes(body[word_offset : word_offset + 4], "big")
-    value |= 1 << bit
-    body[word_offset : word_offset + 4] = value.to_bytes(4, "big")
 
 
 def set_scent(body: bytearray, scent_item: int, *, select_slot_2: bool) -> None:
